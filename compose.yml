@@ -1,3 +1,9 @@
+# Services that validate Entra ID tokens resolve login.microsoftonline.com through these
+# instead of the host resolver, whose intermittent timeouts caused random 401s.
+x-public-dns: &public_dns
+  - 1.1.1.1
+  - 8.8.8.8
+
 services:
   # One Postgres for every service; db/init.sql creates a database per service.
   db:
@@ -23,6 +29,7 @@ services:
       context: ./ms-catalog
       dockerfile: Dockerfile
     container_name: ms-catalog
+    dns: *public_dns
     environment:
       SERVER_PORT: 8080
       SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/catalog
@@ -44,6 +51,7 @@ services:
       context: ./ms-orders
       dockerfile: Dockerfile
     container_name: ms-orders
+    dns: *public_dns
     environment:
       SERVER_PORT: 8080
       DB_URL: db:5432/orders
@@ -83,6 +91,7 @@ services:
       context: ./ms-notifications
       dockerfile: Dockerfile
     container_name: ms-notifications
+    dns: *public_dns
     environment:
       SERVER_PORT: 8080
       SPRING_RABBITMQ_HOST: rabbitmq
@@ -103,6 +112,7 @@ services:
       context: ./ms-audit
       dockerfile: Dockerfile
     container_name: ms-audit
+    dns: *public_dns
     environment:
       SERVER_PORT: 8080
       SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/audit
@@ -124,6 +134,7 @@ services:
       context: ./ms-report
       dockerfile: Dockerfile
     container_name: ms-report
+    dns: *public_dns
     environment:
       SERVER_PORT: 8080
       SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/report
@@ -145,6 +156,7 @@ services:
       context: ./ms-bff
       dockerfile: Dockerfile
     container_name: ms-bff
+    dns: *public_dns
     environment:
       SERVER_PORT: 8080
       MS_REPORT: http://ms-report:8080
