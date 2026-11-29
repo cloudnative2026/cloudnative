@@ -80,6 +80,8 @@ services:
       SPRING_DATASOURCE_DRIVER_CLASS_NAME: org.postgresql.Driver
       SPRING_JPA_HIBERNATE_DDL_AUTO: validate
       SPRING_LIQUIBASE_ENABLED: "true"
+      # Loads the demo seed changesets (contextFilter "@demo"); omit outside local dev.
+      SPRING_LIQUIBASE_CONTEXTS: demo
     ports:
       - "8080:8080"
     depends_on:
@@ -100,6 +102,8 @@ services:
       SPRING_DATASOURCE_USERNAME: myuser
       SPRING_DATASOURCE_PASSWORD: secret
       SPRING_DATASOURCE_DRIVER_CLASS_NAME: org.postgresql.Driver
+      # Loads the demo seed changesets (contextFilter "@demo"); omit outside local dev.
+      SPRING_LIQUIBASE_CONTEXTS: demo
       MS_CATALOG: http://ms-catalog:8080
       SMTP_HOST: mailpit
       SMTP_PORT: 1025
@@ -151,6 +155,8 @@ services:
     environment:
       SERVER_PORT: 8080
       SPRING_DATASOURCE_URL: jdbc:postgresql://db-audit:5432/mydatabase
+      # Loads the demo seed changesets (contextFilter "@demo"); omit outside local dev.
+      SPRING_LIQUIBASE_CONTEXTS: demo
       SPRING_DATASOURCE_USERNAME: myuser
       SPRING_DATASOURCE_PASSWORD: secret
       SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
@@ -170,6 +176,8 @@ services:
     environment:
       SERVER_PORT: 8080
       SPRING_DATASOURCE_URL: jdbc:postgresql://db-report:5432/mydatabase
+      # Loads the demo seed changesets (contextFilter "@demo"); omit outside local dev.
+      SPRING_LIQUIBASE_CONTEXTS: demo
       SPRING_DATASOURCE_USERNAME: myuser
       SPRING_DATASOURCE_PASSWORD: secret
       SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
