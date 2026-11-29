@@ -1,68 +1,19 @@
 services:
-  db-catalog:
+  # One Postgres for every service; db/init.sql creates a database per service.
+  db:
     image: postgres:16-alpine
-    container_name: db-catalog
+    container_name: db
     environment:
-      POSTGRES_DB: mydatabase
       POSTGRES_USER: myuser
       POSTGRES_PASSWORD: secret
     ports:
       - "5432:5432"
     volumes:
-      - db_catalog_data:/var/lib/postgresql/data
+      - db_data:/var/lib/postgresql/data
+      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U myuser -d mydatabase"]
-      interval: 5s
-      timeout: 5s
-      retries: 5
-
-  db-orders:
-    image: postgres:16-alpine
-    container_name: db-orders
-    environment:
-      POSTGRES_DB: mydatabase
-      POSTGRES_USER: myuser
-      POSTGRES_PASSWORD: secret
-    ports:
-      - "5433:5432"
-    volumes:
-      - db_orders_data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U myuser -d mydatabase"]
-      interval: 5s
-      timeout: 5s
-      retries: 5
-
-  db-audit:
-    image: postgres:16-alpine
-    container_name: db-audit
-    environment:
-      POSTGRES_DB: mydatabase
-      POSTGRES_USER: myuser
-      POSTGRES_PASSWORD: secret
-    ports:
-      - "5434:5432"
-    volumes:
-      - db_audit_data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U myuser -d mydatabase"]
-      interval: 5s
-      timeout: 5s
-      retries: 5
-
-  db-report:
-    image: postgres:16-alpine
-    container_name: db-report
-    environment:
-      POSTGRES_DB: mydatabase
-      POSTGRES_USER: myuser
-      POSTGRES_PASSWORD: secret
-    ports:
-      - "5435:5432"
-    volumes:
-      - db_report_data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U myuser -d mydatabase"]
+      # TCP only: the init-time server listens on the socket alone, before init.sql has run.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U myuser -d report"]
       interval: 5s
       timeout: 5s
       retries: 5
@@ -74,16 +25,18 @@ services:
     container_name: ms-catalog
     environment:
       SERVER_PORT: 8080
-      SPRING_DATASOURCE_URL: jdbc:postgresql://db-catalog:5432/mydatabase
+      SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/catalog
       SPRING_DATASOURCE_USERNAME: myuser
       SPRING_DATASOURCE_PASSWORD: secret
       SPRING_DATASOURCE_DRIVER_CLASS_NAME: org.postgresql.Driver
       SPRING_JPA_HIBERNATE_DDL_AUTO: validate
       SPRING_LIQUIBASE_ENABLED: "true"
+      # Loads the demo seed changesets (contextFilter "@demo"); omit outside local dev.
+      SPRING_LIQUIBASE_CONTEXTS: demo
     ports:
       - "8080:8080"
     depends_on:
-      db-catalog:
+      db:
         condition: service_healthy
 
   ms-orders:
@@ -93,13 +46,15 @@ services:
     container_name: ms-orders
     environment:
       SERVER_PORT: 8080
-      DB_URL: db-orders:5432/mydatabase
+      DB_URL: db:5432/orders
       DB_USERNAME: myuser
       DB_PASSWORD: secret
-      SPRING_DATASOURCE_URL: jdbc:postgresql://db-orders:5432/mydatabase
+      SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/orders
       SPRING_DATASOURCE_USERNAME: myuser
       SPRING_DATASOURCE_PASSWORD: secret
       SPRING_DATASOURCE_DRIVER_CLASS_NAME: org.postgresql.Driver
+      # Loads the demo seed changesets (contextFilter "@demo"); omit outside local dev.
+      SPRING_LIQUIBASE_CONTEXTS: demo
       MS_CATALOG: http://ms-catalog:8080
       SMTP_HOST: mailpit
       SMTP_PORT: 1025
@@ -114,7 +69,7 @@ services:
     ports:
       - "8081:8080"
     depends_on:
-      db-orders:
+      db:
         condition: service_healthy
       kafka:
         condition: service_healthy
@@ -150,14 +105,16 @@ services:
     container_name: ms-audit
     environment:
       SERVER_PORT: 8080
-      SPRING_DATASOURCE_URL: jdbc:postgresql://db-audit:5432/mydatabase
+      SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/audit
+      # Loads the demo seed changesets (contextFilter "@demo"); omit outside local dev.
+      SPRING_LIQUIBASE_CONTEXTS: demo
       SPRING_DATASOURCE_USERNAME: myuser
       SPRING_DATASOURCE_PASSWORD: secret
       SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
     ports:
       - "8083:8080"
     depends_on:
-      db-audit:
+      db:
         condition: service_healthy
       kafka:
         condition: service_healthy
@@ -169,14 +126,16 @@ services:
     container_name: ms-report
     environment:
       SERVER_PORT: 8080
-      SPRING_DATASOURCE_URL: jdbc:postgresql://db-report:5432/mydatabase
+      SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/report
+      # Loads the demo seed changesets (contextFilter "@demo"); omit outside local dev.
+      SPRING_LIQUIBASE_CONTEXTS: demo
       SPRING_DATASOURCE_USERNAME: myuser
       SPRING_DATASOURCE_PASSWORD: secret
       SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
     ports:
       - "8084:8080"
     depends_on:
-      db-report:
+      db:
         condition: service_healthy
       kafka:
         condition: service_healthy
@@ -285,10 +244,7 @@ services:
       retries: 10
 
 volumes:
-  db_catalog_data:
-  db_orders_data:
+  db_data:
   rabbitmq_data:
   mailpit_data:
-  db_audit_data:
-  db_report_data:
   kafka_data:
