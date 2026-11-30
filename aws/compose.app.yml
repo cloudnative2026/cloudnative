@@ -1,0 +1,120 @@
+# App host: every microservice plus Mailpit, on one Docker network so they reach each other by name.
+# Values come from .env next to this file (copy app.env.example). Images are the ones CI pushes to ECR.
+x-java: &java
+  restart: unless-stopped
+  # Six JVMs share the host: cap each one so they cannot starve the others.
+  mem_limit: 768m
+  environment: &java_env
+    JAVA_TOOL_OPTIONS: -XX:MaxRAMPercentage=75
+    SERVER_PORT: 8080
+
+services:
+  ms-catalog:
+    <<: *java
+    image: ${ECR_REGISTRY}/ms-catalog:latest
+    container_name: ms-catalog
+    environment:
+      <<: *java_env
+      DB_HOST: ${DB_HOST}
+      DB_PORT: ${DB_PORT}
+      DB_USERNAME: ${DB_USERNAME}
+      DB_PASSWORD: ${DB_PASSWORD}
+      SPRING_LIQUIBASE_ENABLED: "true"
+    ports:
+      - "8080:8080"
+
+  ms-orders:
+    <<: *java
+    image: ${ECR_REGISTRY}/ms-orders:latest
+    container_name: ms-orders
+    environment:
+      <<: *java_env
+      DB_HOST: ${DB_HOST}
+      DB_PORT: ${DB_PORT}
+      DB_USERNAME: ${DB_USERNAME}
+      DB_PASSWORD: ${DB_PASSWORD}
+      MS_CATALOG: http://ms-catalog:8080
+      SMTP_HOST: mailpit
+      SMTP_PORT: 1025
+      MAIL_FROM: pedidos360@example.test
+      SPRING_RABBITMQ_HOST: ${RABBITMQ_HOST}
+      SPRING_RABBITMQ_PORT: 5672
+      SPRING_RABBITMQ_USERNAME: ${RABBITMQ_USERNAME}
+      SPRING_RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD}
+      APP_RABBITMQ_EXCHANGE: notifications.exchange
+      APP_RABBITMQ_ROUTINGKEY: notifications.routingkey
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_HOST}:9092
+    ports:
+      - "8081:8080"
+
+  ms-notifications:
+    <<: *java
+    image: ${ECR_REGISTRY}/ms-notifications:latest
+    container_name: ms-notifications
+    environment:
+      <<: *java_env
+      SPRING_RABBITMQ_HOST: ${RABBITMQ_HOST}
+      SPRING_RABBITMQ_PORT: 5672
+      SPRING_RABBITMQ_USERNAME: ${RABBITMQ_USERNAME}
+      SPRING_RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD}
+      APP_RABBITMQ_EXCHANGE: notifications.exchange
+      APP_RABBITMQ_QUEUE: notifications.queue
+      APP_RABBITMQ_ROUTINGKEY: notifications.routingkey
+    ports:
+      - "8082:8080"
+
+  # ms-audit and ms-report are only called by ms-bff, so they are not reachable from outside the host.
+  ms-audit:
+    <<: *java
+    image: ${ECR_REGISTRY}/ms-audit:latest
+    container_name: ms-audit
+    environment:
+      <<: *java_env
+      DB_HOST: ${DB_HOST}
+      DB_PORT: ${DB_PORT}
+      DB_USERNAME: ${DB_USERNAME}
+      DB_PASSWORD: ${DB_PASSWORD}
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_HOST}:9092
+    ports:
+      - "127.0.0.1:8083:8080"
+
+  ms-report:
+    <<: *java
+    image: ${ECR_REGISTRY}/ms-report:latest
+    container_name: ms-report
+    environment:
+      <<: *java_env
+      DB_HOST: ${DB_HOST}
+      DB_PORT: ${DB_PORT}
+      DB_USERNAME: ${DB_USERNAME}
+      DB_PASSWORD: ${DB_PASSWORD}
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_HOST}:9092
+    ports:
+      - "127.0.0.1:8084:8080"
+
+  ms-bff:
+    <<: *java
+    image: ${ECR_REGISTRY}/ms-bff:latest
+    container_name: ms-bff
+    environment:
+      <<: *java_env
+      MS_REPORT: http://ms-report:8080
+      MS_AUDIT: http://ms-audit:8080
+      MS_CATALOG: http://ms-catalog:8080
+    ports:
+      - "8085:8080"
+
+  # Captures the receipts ms-orders sends; open the UI through an SSH tunnel (see README).
+  mailpit:
+    image: axllent/mailpit:v1.27.4
+    container_name: mailpit
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8025:8025"
+    environment:
+      MP_DATABASE: /data/mailpit.db
+    volumes:
+      - mailpit_data:/data
+
+volumes:
+  mailpit_data:
