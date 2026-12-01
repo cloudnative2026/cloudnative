@@ -4,11 +4,15 @@
 TOKEN=$(curl -sX PUT http://169.254.169.254/latest/api/token -H 'X-aws-ec2-metadata-token-ttl-seconds: 60')
 KAFKA_HOST=$(curl -s -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/local-ipv4)
 
-docker stop kafka || true
-docker rm kafka || true
+docker stop kafka-ui kafka || true
+docker rm kafka-ui kafka || true
+
+# Shared network so kafka-ui can reach the broker by container name.
+docker network create kafka-net || true
 
 docker run -d \
   --name kafka \
+  --network kafka-net \
   --restart unless-stopped \
   -p 9092:9092 \
   -e KAFKA_NODE_ID=1 \
@@ -28,3 +32,13 @@ docker run -d \
   -e "KAFKA_HEAP_OPTS=-Xms512m -Xmx512m" \
   -v kafka_data:/var/lib/kafka/data \
   apache/kafka:4.2.1
+
+docker run -d \
+  --name kafka-ui \
+  --network kafka-net \
+  --restart unless-stopped \
+  -p 8080:8080 \
+  -e KAFKA_CLUSTERS_0_NAME=local \
+  -e KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS=kafka:9092 \
+  -e DYNAMIC_CONFIG_ENABLED=true \
+  ghcr.io/kafbat/kafka-ui:latest
