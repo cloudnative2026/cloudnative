@@ -18,10 +18,10 @@ Target layout: four machines plus API Gateway, all in the lab's default VPC in `
  │ ms-audit  ms-report  (host-only)   mailpit (host-only)    │
  │ one Docker network: services call each other by name      │
  └──────┬──────────────────────┬────────────────────┬────────┘
-        │ 3306                 │ 5672               │ 9092      (private IPs)
+        │ 3306                 │ 5672               │ 9092/9094/9096  (private IPs)
         ▼                      ▼                    ▼
  RDS MySQL 8.4          EC2 "rabbitmq"         EC2 "kafka"
- (db.t3.micro,          (t3.small)             (t3.small, KRaft)
+ (db.t3.micro,          (t3.small)             (t3.medium, 3 KRaft nodes)
   not public)
 ```
 
@@ -31,7 +31,7 @@ Files in this folder:
 |---|---|---|
 | `compose.app.yml` + `app.env.example` | app host, `~/pedidos360/` | the six services + Mailpit, pulled from ECR |
 | `compose.rabbitmq.yml` | rabbitmq host, `~/rabbitmq/` | RabbitMQ with the management UI |
-| `compose.kafka.yml` | kafka host, `~/kafka/` | single-node Kafka (KRaft) |
+| `compose.kafka.yml` | kafka host, `~/kafka/` | three-node Kafka cluster (KRaft) |
 
 The commands below use placeholders; write the real values down as you go:
 
@@ -56,7 +56,7 @@ The commands below use placeholders; write the real values down as you go:
   - the app host gets an **Elastic IP**, so API Gateway's integrations keep working.
 - **AWS keys change every session.** The GitHub secrets `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` have to be refreshed each time (Learner Lab → AWS Details → AWS CLI → Show).
 - **The SSH key is `vockey`.** Download it from AWS Details → *Download PEM* (`labsuser.pem`), then `chmod 400 labsuser.pem`.
-- Rough cost while running: about US$0.15/h in total (t3.large + 2× t3.small + db.t3.micro + EIP). Stop the lab when you are not using it.
+- Rough cost while running: about US$0.17/h in total (t3.large + t3.medium + t3.small + db.t3.micro + EIP). Stop the lab when you are not using it.
 
 ---
 
@@ -88,6 +88,8 @@ API Gateway's public integrations come from AWS-owned addresses that a security 
 |---|---|---|
 | SSH | 22 | My IP |
 | Custom TCP | 9092 | `sg-app` |
+| Custom TCP | 9094 | `sg-app` |
+| Custom TCP | 9096 | `sg-app` |
 
 **`sg-rds`**
 
@@ -141,7 +143,7 @@ chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
 |---|---|---|---|
 | `pedidos360-app` | **t3.large** (8 GiB: six JVMs capped at 768 MiB each) | 20 GiB gp3 | `sg-app` |
 | `pedidos360-rabbitmq` | t3.small (t3.micro also works) | 8 GiB | `sg-rabbitmq` |
-| `pedidos360-kafka` | t3.small | 10 GiB | `sg-kafka` |
+| `pedidos360-kafka` | **t3.medium** (4 GiB: three brokers with a 384 MiB heap each do not fit in a t3.small's 2 GiB) | 10 GiB | `sg-kafka` |
 
 When each is *Running* and passes its status checks, SSH in and confirm Docker:
 
@@ -198,7 +200,7 @@ ssh -i labsuser.pem ec2-user@<KAFKA_PUBLIC_IP> mkdir -p kafka
 scp -i labsuser.pem aws/compose.kafka.yml ec2-user@<KAFKA_PUBLIC_IP>:kafka/
 ```
 
-On the kafka host. The broker must **advertise its private IP**: clients first connect to the bootstrap address and then use whatever the broker advertises, so `localhost` or the public IP would break the app host.
+On the kafka host. It runs three brokers (`kafka-1`, `kafka-2`, `kafka-3`) on ports 9092, 9094 and 9096. Each must **advertise the instance's private IP**: clients first connect to the bootstrap address and then use whatever the brokers advertise, so `localhost` or the public IP would break the app host. The brokers reach each other by container name.
 
 ```bash
 cd ~/kafka
@@ -206,10 +208,12 @@ TOKEN=$(curl -sX PUT http://169.254.169.254/latest/api/token -H 'X-aws-ec2-metad
 echo "KAFKA_HOST=$(curl -s -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/local-ipv4)" > .env
 cat .env          # this value is <KAFKA_PRIVATE_IP>
 docker compose -f compose.kafka.yml up -d
-docker exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list   # empty list = broker is up
+docker compose -f compose.kafka.yml ps   # wait until the three are Up
+docker exec kafka-1 /opt/kafka/bin/kafka-metadata-quorum.sh --bootstrap-server kafka-1:29092 describe --status   # CurrentVoters lists ids 1, 2, 3
+docker exec kafka-1 /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka-1:29092 --list   # empty list = cluster is up
 ```
 
-Topics are not auto-created (`KAFKA_AUTO_CREATE_TOPICS_ENABLE=false`, same as local). ms-orders creates `orders.events` and `audit.timeline`; ms-audit and ms-report create their `*.DLT` topics.
+Topics are not auto-created (`KAFKA_AUTO_CREATE_TOPICS_ENABLE=false`, same as local). ms-orders creates `orders.events` and `audit.timeline`; ms-audit and ms-report create their `*.DLT` topics, all with replication factor 3 and `min.insync.replicas=2`, so one broker can be down without losing writes.
 
 ---
 
@@ -256,12 +260,12 @@ cp app.env.example .env
 nano .env      # fill ECR_REGISTRY, DB_*, RABBITMQ_*, KAFKA_HOST with the values from steps 2, 5, 6
 ```
 
-Check RDS is *Available* and both brokers are reachable before starting:
+Check RDS is *Available* and RabbitMQ and the three Kafka brokers are reachable before starting:
 
 ```bash
 timeout 3 bash -c "</dev/tcp/<RDS_ENDPOINT>/3306"      && echo rds ok
 timeout 3 bash -c "</dev/tcp/<RABBIT_PRIVATE_IP>/5672" && echo rabbit ok
-timeout 3 bash -c "</dev/tcp/<KAFKA_PRIVATE_IP>/9092"  && echo kafka ok
+for p in 9092 9094 9096; do timeout 3 bash -c "</dev/tcp/<KAFKA_PRIVATE_IP>/$p" && echo kafka $p ok; done
 ```
 
 Then log in to ECR (no keys needed: `LabInstanceProfile` provides them) and start everything:
@@ -345,7 +349,7 @@ The service repos' workflows still assume two app hosts (`EC2_HOST` and `EC2_HOS
 
 In each service repo (`ms-catalog`, `ms-orders`, `ms-notifications`, `ms-audit`, `ms-report`, `ms-bff`):
 
-1. Secrets: set `EC2_HOST` (and `EC2_HOST_ANALYTICS` in audit/report/bff, or switch those workflows to `EC2_HOST`) to `<APP_EIP>`; `EC2_SSH_KEY` = contents of `labsuser.pem`; refresh `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN` **every lab session**. `ECR_REGISTRY` = `<ACCOUNT_ID>.dkr.ecr.us-east-1.amazonaws.com`, `ECR_REPO_URL_<SERVICE>` = `$ECR_REGISTRY/<service>`.
+1. Secrets: set `EC2_HOST` to `<APP_EIP>` (every workflow deploys there); `EC2_SSH_KEY` = contents of `labsuser.pem`; refresh `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN` **every lab session**. `ECR_REGISTRY` = `<ACCOUNT_ID>.dkr.ecr.us-east-1.amazonaws.com`, `ECR_REPO_URL_<SERVICE>` = `$ECR_REGISTRY/<service>`.
 2. Replace the `Deploy to EC2` step with this (change `ms-orders` to the repo's service):
 
 ```yaml
@@ -398,7 +402,7 @@ Then in the browser at `https://cloudnative2026.github.io`:
 2. Create an order: it appears in Orders (ms-orders → ms-catalog over the Docker network).
 3. A toast appears within a few seconds (ms-orders → RabbitMQ → ms-notifications → SSE through the gateway).
 4. Request the receipt, then read it in Mailpit through a tunnel: `ssh -i labsuser.pem -L 8025:localhost:8025 ec2-user@<APP_EIP>` and open `http://localhost:8025`.
-5. As admin, the Audit and Reports pages show the order (ms-orders → Kafka → ms-audit / ms-report → ms-bff). On the kafka host, `kafka-topics.sh --list` now shows `orders.events`, `audit.timeline` and the `*.DLT` topics.
+5. As admin, the Audit and Reports pages show the order (ms-orders → Kafka → ms-audit / ms-report → ms-bff). On the kafka host, `docker exec kafka-1 /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka-1:29092 --list` now shows `orders.events`, `audit.timeline` and the `*.DLT` topics.
 
 ---
 
@@ -423,7 +427,7 @@ Then in the browser at `https://cloudnative2026.github.io`:
 | Browser: *CORS policy* error | API Gateway CORS turned on, or a preflight not proxied | disable CORS on the API; check the `OPTIONS` curl in step 12 |
 | Random `401` with a valid token | host cannot reach `login.microsoftonline.com`, or token audience/tenant mismatch | `curl -I https://login.microsoftonline.com` on the app host; check outbound rules |
 | Service logs `Communications link failure` | RDS not available or `sg-rds` does not allow `sg-app` | check RDS status and the inbound rule |
-| ms-orders/ms-audit logs `Connection to node -1 ... could not be established` or `localhost:9092` | Kafka advertises the wrong address | `.env` on the kafka host must hold its **private** IP; `docker compose -f compose.kafka.yml up -d` again |
+| ms-orders/ms-audit logs `Connection to node -1 ... could not be established` or `localhost:9092` | Kafka advertises the wrong address, or 9094/9096 missing from `sg-kafka` | `.env` on the kafka host must hold its **private** IP and `sg-kafka` must allow all three ports; `docker compose -f compose.kafka.yml up -d` again |
 | Containers restart with exit code 137 | out of memory | use t3.large; check `docker stats` |
 | `no basic auth credentials` on pull | ECR login expired (tokens last 12 h) or no instance profile | rerun `aws ecr get-login-password ...`; attach `LabInstanceProfile` (EC2 → Actions → Security → Modify IAM role) |
 | RDS creation fails on monitoring role | Enhanced Monitoring enabled | recreate with it unticked |

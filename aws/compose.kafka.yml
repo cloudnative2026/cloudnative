@@ -1,32 +1,69 @@
-# Kafka host: single KRaft node. KAFKA_HOST in .env is this instance's PRIVATE IP; clients connect
-# to whatever the broker advertises, so it must be an address the app host can reach.
+# Kafka host: three KRaft nodes (broker + controller each) on one instance, so topics can use RF 3 with
+# min.insync.replicas=2. KAFKA_HOST in .env is this instance's PRIVATE IP; clients connect to whatever
+# each broker advertises (KAFKA_HOST:9092/9094/9096), so it must be an address the app host can reach.
+# Brokers talk to each other and to the controller quorum by container name.
+x-kafka: &kafka
+  image: apache/kafka:4.2.1
+  restart: unless-stopped
+  environment: &kafka_env
+    # Same id on every node (the apache/kafka image reads CLUSTER_ID); from kafka-storage.sh random-uuid.
+    CLUSTER_ID: KGu2PO-0Tq2bj7fSSDVSZg
+    KAFKA_PROCESS_ROLES: broker,controller
+    KAFKA_LISTENERS: PLAINTEXT://:9092,INTERNAL://:29092,CONTROLLER://:9093
+    KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+    KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+    KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+    KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka-1:9093,2@kafka-2:9093,3@kafka-3:9093
+    KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 3
+    KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 3
+    KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 2
+    KAFKA_DEFAULT_REPLICATION_FACTOR: 3
+    KAFKA_MIN_INSYNC_REPLICAS: 2
+    KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+    KAFKA_LOG_DIRS: /var/lib/kafka/data
+    # Topics must come from the services with their partitions/retention, never implicitly.
+    KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+    # Three brokers fit a t3.medium (4 GB).
+    KAFKA_HEAP_OPTS: -Xms384m -Xmx384m
+
 services:
-  kafka:
-    image: apache/kafka:4.2.1
-    container_name: kafka
-    restart: unless-stopped
+  kafka-1:
+    <<: *kafka
+    container_name: kafka-1
     ports:
       - "9092:9092"
     environment:
+      <<: *kafka_env
       KAFKA_NODE_ID: 1
-      KAFKA_PROCESS_ROLES: broker,controller
-      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://${KAFKA_HOST}:9092
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
-      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
-      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
-      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
-      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
-      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
-      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
-      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
-      KAFKA_LOG_DIRS: /var/lib/kafka/data
-      # Topics must come from the services with their partitions/retention, never implicitly.
-      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
-      # Fits a t3.small (2 GB).
-      KAFKA_HEAP_OPTS: -Xms512m -Xmx512m
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://${KAFKA_HOST}:9092,INTERNAL://kafka-1:29092
     volumes:
-      - kafka_data:/var/lib/kafka/data
+      - kafka_1_data:/var/lib/kafka/data
+
+  kafka-2:
+    <<: *kafka
+    container_name: kafka-2
+    ports:
+      - "9094:9092"
+    environment:
+      <<: *kafka_env
+      KAFKA_NODE_ID: 2
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://${KAFKA_HOST}:9094,INTERNAL://kafka-2:29092
+    volumes:
+      - kafka_2_data:/var/lib/kafka/data
+
+  kafka-3:
+    <<: *kafka
+    container_name: kafka-3
+    ports:
+      - "9096:9092"
+    environment:
+      <<: *kafka_env
+      KAFKA_NODE_ID: 3
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://${KAFKA_HOST}:9096,INTERNAL://kafka-3:29092
+    volumes:
+      - kafka_3_data:/var/lib/kafka/data
 
 volumes:
-  kafka_data:
+  kafka_1_data:
+  kafka_2_data:
+  kafka_3_data:
