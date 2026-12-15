@@ -5,3 +5,5 @@
 /ms-audit
 /ms-report
 /ms-bff
+*.pem
+machines.txt
